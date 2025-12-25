@@ -1,0 +1,95 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "core-cloudflare-template", // "${baseName '$PWD'}"
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "WORKER_API_KEY",
+      "store_id": "8c42fa70938644e0a8a109744467375f", // Run: npx wrangler secrets-store store create my-store
+      "secret_name": "WORKER_API_KEY"
+    },
+    {
+      "binding": "GEMINI_API_KEY",
+      "store_id": "8c42fa70938644e0a8a109744467375f", // Run: npx wrangler secrets-store store create my-store
+      "secret_name": "GEMINI_API_KEY"
+    },
+    {
+      "binding": "OPENAI_API_KEY",
+      "store_id": "8c42fa70938644e0a8a109744467375f", // Run: npx wrangler secrets-store store create my-store
+      "secret_name": "OPENAI_API_KEY"
+    }
+  ],
+  "d1_databases": [
+    {
+      "migrations_dir": "prisma/migrations/core-cloudflare-template",
+      "binding": "DB",
+      "database_name": "core-cloudflare-template",
+      "database_id": "043c21c7-beb3-44fc-a687-78910f2f2c44"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "KV_AGENT_MEMORY",
+      "id": "e67596a9dec84bbdb04fa9d0a9bb0b6f"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "vectorize": [
+    // wrangler vectorize create core-cloudlfare-template-index --preset @cf/baai/bge-large-en-v1.5
+    {
+      "binding": "VECTORIZE_INDEX",
+      "index_name": "core-cloudflare-template-index"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "R2_BUCKET",
+      "bucket_name": "core-cloudflare-template-uploads"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ORCHESTRATOR_AGENT",
+        "class_name": "OrchestratorAgent"
+      },
+      {
+        "name": "RAG_AGENT",
+        "class_name": "RagAgent"
+      },
+      {
+        "name": "SANDBOX_AGENT",
+        "class_name": "SandboxAgent"
+      },
+      {
+        "name": "SCRAPER_AGENT",
+        "class_name": "ScraperAgent"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "OrchestratorAgent",
+        "RagAgent",
+        "SandboxAgent",
+        "ScraperAgent"
+      ]
+    }
+  ]
+}

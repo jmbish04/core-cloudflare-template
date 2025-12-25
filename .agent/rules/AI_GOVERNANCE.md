@@ -1,0 +1,5 @@
+- INFRASTRUCTURE: When creating new Cloudflare Workers/Agents, ALWAYS extend `BaseAgent`.
+- FORBIDDEN: Do not import `openai` or `@google/genai` directly in feature code. Import `* as AI` from `src/ai`.
+- PATTERN: Use `generateStructured` for all decision-making logic, never parse raw JSON text manually.
+- DATABASE: Use `this.prisma` provided by BaseAgent; do not instantiate `new PrismaClient()`.
+- REUSE: Check `src/agents/tools` before writing a new tool.

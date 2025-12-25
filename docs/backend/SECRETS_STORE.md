@@ -1,0 +1,643 @@
+# Cloudflare Secrets Store: Complete Guide for Workers
+
+## Overview
+
+Cloudflare **Secrets Store** is a secure, centralized, **account-level** secrets management system that is different from per-Worker secrets. It stores secrets encrypted across Cloudflare data centers and allows multiple Workers to access the same secrets.
+
+### Key Distinction
+
+| Feature | Worker Secrets | Secrets Store |
+|---------|----------------|---------------|
+| **Scope** | Per-Worker | Account-level (shared) |
+| **Configuration** | Via `wrangler secret put` | Via `secrets-store` commands |
+| **Access Method** | Direct property on `env` | Async `.get()` method on binding |
+| **Type Generation** | Manual declaration | Manual declaration + binding config |
+| **Use Case** | Worker-specific secrets | Shared secrets across multiple Workers |
+
+---
+
+## Setup: Step-by-Step
+
+### Step 1: Create a Secrets Store (One-time Setup)
+
+**Current Limitation:** You can only have one store per Cloudflare account.
+
+#### Via Wrangler CLI:
+```bash
+npx wrangler secrets-store store create my-store --remote
+```
+
+**Output:**
+```
+✓ Store created successfully
+Store ID: 550e8400-e29b-41d4-a716-446655440000
+Name: my-store
+```
+
+#### Via Dashboard:
+1. Go to Cloudflare Dashboard → **Secrets Store** tab
+2. The first store is automatically created when a Super Administrator or Secrets Store Admin accesses it
+3. Copy the **Store ID** for later use
+
+#### Check Existing Stores:
+```bash
+npx wrangler secrets-store store list --remote
+```
+
+### Step 2: Create Secrets in the Store
+
+You must have **Super Administrator** or **Secrets Store Admin** role.
+
+#### Via Wrangler CLI (Recommended - Secure):
+```bash
+npx wrangler secrets-store secret create <STORE_ID> \
+  --name MY_API_KEY \
+  --scopes workers \
+  --remote
+```
+
+**What happens:**
+1. Wrangler prompts for the secret value (won't echo to terminal)
+2. Secret is encrypted and stored in Cloudflare backend
+3. Returns a secret ID
+
+**Example:**
+```bash
+npx wrangler secrets-store secret create 550e8400-e29b-41d4-a716-446655440000 \
+  --name DATABASE_CONNECTION_STRING \
+  --scopes workers \
+  --remote
+```
+
+```
+✓ Enter a secret value: › ••••••••••••••••••••••
+🔐 Creating secret... (Name: DATABASE_CONNECTION_STRING, Value: REDACTED, Scopes: workers, Comment: undefined)
+✓ Select an account: › My account
+✅ Created secret! (ID: 13bc7498c6374a4e9d13be091c3c65f1)
+```
+
+#### Via Wrangler CLI (Testing Only - NOT Secure):
+```bash
+npx wrangler secrets-store secret create <STORE_ID> \
+  --name MY_API_KEY \
+  --value "my-secret-value" \
+  --scopes workers \
+  --remote
+```
+
+⚠️ **Warning:** Only use `--value` flag for testing. It leaves the secret in plain-text terminal history.
+
+#### Via Dashboard:
+1. Go to **Secrets Store** tab
+2. Click **Create secret**
+3. Fill in required fields (name, value, scopes)
+4. Check **Workers** as the scope
+5. Click **Save**
+
+#### Via API:
+```bash
+curl "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/secrets_store/stores/$STORE_ID/secrets" \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "DATABASE_CONNECTION_STRING",
+    "value": "postgres://user:pass@host/db",
+    "scopes": ["workers"]
+  }'
+```
+
+### Step 3: Bind Secret to Worker (wrangler.toml/jsonc)
+
+Add the binding to your Wrangler configuration:
+
+#### wrangler.jsonc:
+```jsonc
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "my-worker",
+  "main": "./src/index.ts",
+  "compatibility_date": "2024-12-15",
+
+  "secrets_store_secrets": [
+    {
+      "binding": "DB_SECRET",
+      "store_id": "550e8400-e29b-41d4-a716-446655440000",
+      "secret_name": "DATABASE_CONNECTION_STRING"
+    },
+    {
+      "binding": "API_KEY_SECRET",
+      "store_id": "550e8400-e29b-41d4-a716-446655440000",
+      "secret_name": "MY_API_KEY"
+    }
+  ]
+}
+```
+
+#### wrangler.toml:
+```toml
+name = "my-worker"
+main = "./src/index.ts"
+compatibility_date = "2024-12-15"
+
+[[secrets_store_secrets]]
+binding = "DB_SECRET"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "DATABASE_CONNECTION_STRING"
+
+[[secrets_store_secrets]]
+binding = "API_KEY_SECRET"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "MY_API_KEY"
+```
+
+**Binding Details:**
+- `binding`: The variable name you'll use in code (e.g., `env.DB_SECRET`)
+- `store_id`: The ID of your Secrets Store
+- `secret_name`: The exact name of the secret you created in the store
+
+### Step 4: Declare Types in TypeScript
+
+Since `wrangler types` doesn't auto-generate Secrets Store types, you must manually declare them:
+
+#### src/types.ts:
+```typescript
+/// <reference path="../worker-configuration.d.ts" />
+
+// Type for Secrets Store binding
+interface SecretsStoreBinding {
+  get(): Promise<string>;
+}
+
+declare global {
+  interface Env {
+    // Public variables (auto-generated by wrangler types)
+    API_HOST: string;
+    DEBUG: string;
+    
+    // Secrets Store bindings (manual declaration)
+    DB_SECRET: SecretsStoreBinding;
+    API_KEY_SECRET: SecretsStoreBinding;
+  }
+}
+
+export type AppEnv = Env;
+```
+
+#### Or Inline in Worker:
+```typescript
+export interface Env {
+  API_HOST: string;
+  DEBUG: string;
+  
+  // Secrets Store bindings
+  DB_SECRET: {
+    get(): Promise<string>;
+  };
+  API_KEY_SECRET: {
+    get(): Promise<string>;
+  };
+}
+```
+
+### Step 5: Access Secrets in Worker Code
+
+**Critical:** Unlike Worker secrets which are synchronous, Secrets Store requires async `await`.
+
+#### src/index.ts:
+```typescript
+export interface Env {
+  DB_SECRET: {
+    get(): Promise<string>;
+  };
+  API_KEY_SECRET: {
+    get(): Promise<string>;
+  };
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      // Async retrieval required
+      const dbConnectionString = await env.DB_SECRET.get();
+      const apiKey = await env.API_KEY_SECRET.get();
+      
+      // Use the secrets
+      console.log(`Connecting to DB: ${dbConnectionString.substring(0, 20)}...`);
+      console.log(`API Key length: ${apiKey.length}`);
+      
+      // Example: Connect to database
+      // const conn = await connectToDatabase(dbConnectionString);
+      
+      return new Response("Secrets retrieved successfully", { status: 200 });
+    } catch (error) {
+      console.error("Failed to retrieve secrets:", error);
+      return new Response("Internal Server Error", { status: 500 });
+    }
+  }
+} satisfies ExportedHandler<Env>;
+```
+
+---
+
+## Complete Example: Multi-Secret Setup
+
+### Setup Commands:
+```bash
+# Create store
+npx wrangler secrets-store store create app-secrets --remote
+
+# Create secrets (replace STORE_ID with your actual ID)
+npx wrangler secrets-store secret create <STORE_ID> \
+  --name DB_CONNECTION_STRING \
+  --scopes workers \
+  --remote
+
+npx wrangler secrets-store secret create <STORE_ID> \
+  --name OPENAI_API_KEY \
+  --scopes workers \
+  --remote
+
+npx wrangler secrets-store secret create <STORE_ID> \
+  --name JWT_SECRET \
+  --scopes workers \
+  --remote
+```
+
+### wrangler.toml:
+```toml
+name = "secure-worker"
+main = "src/index.ts"
+compatibility_date = "2024-12-15"
+
+[vars]
+API_HOST = "https://api.example.com"
+DEBUG = "false"
+
+[[secrets_store_secrets]]
+binding = "DB_CONNECTION"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "DB_CONNECTION_STRING"
+
+[[secrets_store_secrets]]
+binding = "OPENAI_API"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "OPENAI_API_KEY"
+
+[[secrets_store_secrets]]
+binding = "JWT_CONFIG"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "JWT_SECRET"
+```
+
+### src/types.ts:
+```typescript
+/// <reference path="../worker-configuration.d.ts" />
+
+interface SecretsStoreBinding {
+  get(): Promise<string>;
+}
+
+declare global {
+  interface Env {
+    // Public vars
+    API_HOST: string;
+    DEBUG: string;
+    
+    // Secrets Store bindings
+    DB_CONNECTION: SecretsStoreBinding;
+    OPENAI_API: SecretsStoreBinding;
+    JWT_CONFIG: SecretsStoreBinding;
+  }
+}
+
+export type AppEnv = Env;
+```
+
+### src/index.ts:
+```typescript
+import type { AppEnv } from "./types";
+
+async function connectToDatabase(connectionString: string): Promise<void> {
+  console.log(`Connecting to database...`);
+  // Implementation here
+}
+
+async function callOpenAI(apiKey: string, prompt: string): Promise<string> {
+  const response = await fetch("https://api.openai.com/v1/completions", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: "gpt-3.5-turbo",
+      prompt: prompt,
+      max_tokens: 100
+    })
+  });
+  
+  const data = await response.json() as { choices: Array<{ text: string }> };
+  return data.choices[0].text;
+}
+
+export default {
+  async fetch(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    
+    try {
+      if (url.pathname === "/db-test") {
+        // Retrieve database secret
+        const dbConnection = await env.DB_CONNECTION.get();
+        await connectToDatabase(dbConnection);
+        return new Response("Database connection successful");
+      }
+      
+      if (url.pathname === "/ai-test") {
+        // Retrieve OpenAI secret
+        const openaiKey = await env.OPENAI_API.get();
+        const result = await callOpenAI(openaiKey, "What is AI?");
+        return new Response(result);
+      }
+      
+      if (url.pathname === "/jwt-test") {
+        // Retrieve JWT secret
+        const jwtSecret = await env.JWT_CONFIG.get();
+        console.log(`JWT secret loaded (length: ${jwtSecret.length})`);
+        return new Response("JWT secret loaded");
+      }
+      
+      return new Response("OK");
+    } catch (error) {
+      console.error("Error:", error);
+      return new Response(`Error: ${error instanceof Error ? error.message : "Unknown"}`, { 
+        status: 500 
+      });
+    }
+  }
+} satisfies ExportedHandler<AppEnv>;
+```
+
+---
+
+## Local Development with Secrets Store
+
+**Important:** You cannot access production secrets (created with `--remote` flag) during local development.
+
+### Option 1: Use Local Secrets Store (No `--remote`)
+
+Create secrets locally without the `--remote` flag:
+```bash
+npx wrangler secrets-store store create local-dev-store
+
+npx wrangler secrets-store secret create <LOCAL_STORE_ID> \
+  --name DB_CONNECTION_STRING \
+  --scopes workers
+```
+
+Then use the local store ID in wrangler.toml for development.
+
+### Option 2: Use `.dev.vars` Alongside Secrets Store
+
+Even though `.dev.vars` is for Worker secrets, you can still use it for simulating Secrets Store secrets during development:
+
+#### .dev.vars:
+```env
+# Note: These are used for local dev simulation only
+DB_CONNECTION_STRING="postgresql://localhost/dev_db"
+OPENAI_API_KEY="sk-test-local-key"
+JWT_SECRET="dev-secret-key-12345"
+```
+
+Then implement a mock layer in your worker for local development:
+
+#### src/index.ts with Mock Support:
+```typescript
+import type { AppEnv } from "./types";
+
+// Mock Secrets Store for local development
+const createLocalSecrets = (env: Record<string, string>) => {
+  return {
+    DB_CONNECTION: {
+      get: async () => env.DB_CONNECTION_STRING || ""
+    },
+    OPENAI_API: {
+      get: async () => env.OPENAI_API_KEY || ""
+    },
+    JWT_CONFIG: {
+      get: async () => env.JWT_SECRET || ""
+    }
+  };
+};
+
+export default {
+  async fetch(request: Request, env: AppEnv, ctx: ExecutionContext): Promise<Response> {
+    // Check if running locally (this is a simple check, adjust as needed)
+    const isLocal = typeof env.DB_CONNECTION?.get !== "function";
+    
+    try {
+      let secrets;
+      
+      if (isLocal) {
+        // Use mock secrets from environment/vars
+        secrets = createLocalSecrets(env as unknown as Record<string, string>);
+      } else {
+        // Use real Secrets Store bindings
+        secrets = env;
+      }
+      
+      const dbSecret = await secrets.DB_CONNECTION.get();
+      return new Response(`Connected: ${dbSecret}`);
+    } catch (error) {
+      return new Response(`Error: ${error}`, { status: 500 });
+    }
+  }
+} satisfies ExportedHandler<AppEnv>;
+```
+
+---
+
+## Managing Secrets
+
+### List All Secrets in Store:
+```bash
+npx wrangler secrets-store secret list <STORE_ID>
+```
+
+### Get a Specific Secret:
+```bash
+npx wrangler secrets-store secret get <STORE_ID> --secret-id <SECRET_ID>
+```
+
+### Update a Secret:
+```bash
+npx wrangler secrets-store secret update <STORE_ID> \
+  --secret-id <SECRET_ID> \
+  --value "new-secret-value"
+```
+
+### Delete a Secret:
+```bash
+npx wrangler secrets-store secret delete <STORE_ID> --secret-id <SECRET_ID>
+```
+
+---
+
+## Environment-Specific Secrets Store
+
+You can bind different Secrets Store secrets for different environments:
+
+### wrangler.toml with Environments:
+```toml
+name = "multi-env-worker"
+main = "src/index.ts"
+compatibility_date = "2024-12-15"
+
+[[secrets_store_secrets]]
+binding = "API_KEY"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "api-key-staging"
+
+[env.production]
+[[env.production.secrets_store_secrets]]
+binding = "API_KEY"
+store_id = "550e8400-e29b-41d4-a716-446655440000"
+secret_name = "api-key-production"
+```
+
+Deploy to different environments:
+```bash
+# Deploy staging
+npx wrangler deploy
+
+# Deploy production
+npx wrangler deploy --env production
+```
+
+---
+
+## Comparison: Worker Secrets vs Secrets Store
+
+| Aspect | Worker Secrets | Secrets Store |
+|--------|----------------|---------------|
+| **Setup** | `wrangler secret put <KEY>` | `wrangler secrets-store secret create` |
+| **Storage** | Per-Worker, encrypted | Account-level, encrypted |
+| **Access in Code** | `env.SECRET_NAME` (sync) | `await env.BINDING.get()` (async) |
+| **Scope** | Single Worker only | Multiple Workers can share |
+| **Type Declaration** | Manual in `Env` interface | Manual in `Env` + binding config |
+| **Configuration** | Implicit (name-based) | Explicit (binding, store_id, secret_name) |
+| **Use Case** | Worker-specific secrets | Shared organizational secrets |
+
+---
+
+## Best Practices
+
+### 1. **Use Meaningful Binding Names**
+```typescript
+// ✅ Good
+binding = "DATABASE_CONN"
+binding = "SLACK_API_KEY"
+
+// ❌ Avoid
+binding = "SECRET1"
+binding = "S"
+```
+
+### 2. **Secret Names Cannot Have Spaces**
+```typescript
+// ✅ Good secret names
+secret_name = "db_connection_prod"
+secret_name = "stripe_api_key"
+secret_name = "jwt_signing_secret"
+
+// ❌ Invalid
+secret_name = "db connection"  // Contains space
+secret_name = "API-KEY"        // Use underscores instead
+```
+
+### 3. **Always Use `await` for Secrets Store**
+```typescript
+// ✅ Correct
+const secret = await env.MY_SECRET.get();
+
+// ❌ Wrong - will cause errors
+const secret = env.MY_SECRET.get(); // Promise, not string
+```
+
+### 4. **Handle Errors Properly**
+```typescript
+async fetch(request: Request, env: Env) {
+  try {
+    const secret = await env.API_KEY.get();
+    if (!secret) {
+      return new Response("Secret not configured", { status: 500 });
+    }
+    // Use secret safely
+  } catch (error) {
+    console.error("Failed to retrieve secret:", error);
+    return new Response("Internal error", { status: 500 });
+  }
+}
+```
+
+### 5. **Don't Log Secret Values**
+```typescript
+// ❌ Bad - logs the actual secret
+console.log(`API Key: ${apiKey}`);
+
+// ✅ Good - logs metadata only
+console.log(`API Key loaded (length: ${apiKey.length})`);
+```
+
+### 6. **Use Different Secrets for Different Environments**
+```toml
+# Staging
+[[secrets_store_secrets]]
+binding = "DB_SECRET"
+secret_name = "db_staging"
+
+# Production
+[env.production]
+[[env.production.secrets_store_secrets]]
+binding = "DB_SECRET"
+secret_name = "db_production"
+```
+
+---
+
+## Troubleshooting
+
+### "Cannot access production secrets from local development"
+**Cause:** Using `--remote` flag for secrets, but trying to access them locally.
+
+**Solution:** Create local secrets without `--remote` flag, or use `.dev.vars` for simulation.
+
+### "Binding not found on env"
+**Cause:** Secrets Store binding not added to `wrangler.toml` or not matching `worker-configuration.d.ts`.
+
+**Solution:** Verify `secrets_store_secrets` configuration in wrangler.toml and re-run `wrangler types`.
+
+### "Secret value is Promise, not string"
+**Cause:** Forgot to `await` the `.get()` call.
+
+**Solution:**
+```typescript
+// ❌ Wrong
+const secret = env.MY_SECRET.get();
+
+// ✅ Correct
+const secret = await env.MY_SECRET.get();
+```
+
+### "Only one store per account"
+**Cause:** Trying to create second Secrets Store.
+
+**Solution:** Secrets Store is in beta with a 1-per-account limitation. Organize all secrets in one store.
+
+---
+
+## References
+
+- [Cloudflare Secrets Store Documentation](https://developers.cloudflare.com/secrets-store/)
+- [Secrets Store Workers Integration](https://developers.cloudflare.com/secrets-store/integrations/workers/)
+- [Wrangler Secrets Store Commands](https://developers.cloudflare.com/workers/wrangler/commands/#secrets-store-secret)
+- [Workers Configuration Guide](https://developers.cloudflare.com/workers/wrangler/configuration/)

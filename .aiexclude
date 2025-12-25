@@ -1,0 +1,20 @@
+# Standard AI Exclusions
+*.log
+*.env
+.env
+.env.*
+! .env.example
+.DS_Store
+/node_modules
+/dist
+/build
+.wrangler
+.dev.vars
+.wrangler/state
+.mf
+.turbo
+*.db
+*.db-journal
+/prisma/migrations/*.sql
+**/migrations
+/migrations

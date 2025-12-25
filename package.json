@@ -1,0 +1,23 @@
+{
+  "name": "core-cloudflare-template",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --recursive --parallel run dev",
+    "build": "pnpm -r run build",
+    "deploy": "pnpm --filter ./backend run deploy",
+    "deploy:all": "pnpm --filter ./backend run deploy && pnpm --filter ./frontend run build",
+    "lint": "pnpm -r run lint",
+    "// --- D1 Database Workflow ---": "",
+    "prisma:generate:migrate": "pnpm --filter ./backend run prisma:generate && pnpm --filter ./backend run prisma:migrate",
+    "prisma:generate": "pnpm --filter ./backend run prisma:generate",
+    "prisma:studio": "pnpm --filter ./backend run prisma:studio",
+    "prisma:create:migration": "pnpm --filter ./backend run prisma:create:migration",
+    "migrate:local": "pnpm --filter ./backend run migrate:local",
+    "migrate:remote": "pnpm --filter ./backend run migrate:remote",
+    "todo:sweep": "python3 scripts/todo_sweep.py --code-only --fail-on-findings"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "wrangler": "^4.54.0"
+  }
+}

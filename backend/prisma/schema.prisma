@@ -1,0 +1,194 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+  output          = "../src/generated/prisma"
+}
+
+model User {
+  id        String   @id @default(cuid())
+  name      String
+  email     String   @unique
+  createdAt DateTime @default(now())
+}
+
+model Config {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Phase 2: Dynamic Health Engine
+
+model HealthTestDefinition {
+  id              String   @id @default(uuid())
+  name            String
+  target_url      String?  // Optional target for HTTP checks
+  method          String   @default("GET")
+  expected_status Int      @default(200)
+  frequency_cron  String?  // e.g. "*/5 * * * *"
+  critical_level  String   @default("high") // "low", "medium", "high", "critical"
+  is_active       Boolean  @default(true)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+  
+  results         HealthTestResult[]
+
+  @@map("health_test_definitions")
+}
+
+model HealthTestResult {
+  id              String               @id @default(uuid())
+  test_def_id     String?
+  test_def        HealthTestDefinition? @relation(fields: [test_def_id], references: [id])
+  timestamp       DateTime             @default(now())
+  status          String               // "pass", "fail", "warn"
+  latency_ms      Int
+  error_message   String?
+  ai_analysis     String?              // JSON: { summary: string, fix_prompt: string }
+  logs            String?              // JSON string of logs
+  
+  // Backwards compatibility / Ad-hoc runs
+  run_id          String?
+  run             HealthCheckRun?      @relation(fields: [run_id], references: [id])
+  
+  @@index([test_def_id])
+  @@index([timestamp])
+  @@map("health_test_results")
+}
+
+model HealthIncident {
+  id              String   @id @default(uuid())
+  test_def_id     String
+  status          String   // "open", "investigating", "resolved"
+  severity        String
+  started_at      DateTime @default(now())
+  resolved_at     DateTime?
+  summary         String?
+  
+  @@map("health_incidents")
+}
+
+// Legacy / Aggregate Run tracking
+model HealthCheckRun {
+  id            String              @id
+  timestamp     DateTime
+  trigger_type  String // 'cron' | 'manual'
+  overall_status String // 'healthy' | 'unhealthy' | 'degraded'
+  duration_ms   Int
+  meta          String? // JSON string
+  results       HealthTestResult[]
+}
+
+// Phase 1: Long-term Memory & Agent State
+
+model Thread {
+  id        String    @id @default(uuid())
+  title     String?
+  agentId   String    @map("agent_id")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  messages  Message[]
+
+  @@index([agentId])
+  @@map("threads")
+}
+
+model Message {
+  id        String   @id @default(uuid())
+  threadId  String   @map("thread_id")
+  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  role      String   // 'user' | 'assistant' | 'system'
+  content   String
+  metadata  String?  // JSON
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([threadId])
+  @@map("messages")
+}
+
+model AgentLog {
+  id        String   @id @default(uuid())
+  agentName String   @map("agent_name")
+  level     String   // 'INFO' | 'ERROR' | 'WARN' | 'DEBUG'
+  action    String   // 'THOUGHT' | 'TOOL' | 'RESULT'
+  content   String
+  traceId   String?  @map("trace_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([agentName])
+  @@index([traceId])
+  @@map("agent_logs")
+}
+
+model Memory {
+  id        String   @id @default(uuid())
+  agentId   String   @map("agent_id")
+  key       String
+  value     String   // JSON
+  embedding String?  // Vector string if strictly KV, but typically D1 doesn't support vector types natively without extensions. 
+                   // prompt says "embedding (if using vector storage here, otherwise strictly kv)". 
+                   // We will store as string for now or omit if we rely on Vectorize separately. 
+                   // Given "otherwise strictly kv", and we have Vectorize for RAG, this might be a KV store for simple memories.
+                   // Let's keep it as string (JSON) or Bytes? String is safer for broad compatibility.
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([agentId, key])
+  @@map("memories")
+}
+
+model TemplateProject {
+  id             String   @id @default(uuid())
+  name           String
+  repo_url       String
+  repo_full_name String?
+  root_dir       String?
+  frontend_type  String?
+  css_tooling    String?
+  build_tool     String?
+  ai_summary     String?
+  ai_tags_json   String?
+  updated_at     DateTime @updatedAt
+
+  @@map("template_projects")
+}
+
+model AnalyzerRun {
+  id           String    @id @default(uuid())
+  project_id   String
+  status       String
+  model_name   String?
+  started_at   DateTime
+  completed_at DateTime?
+
+  @@map("analyzer_runs")
+}
+
+model Detection {
+  id         String @id @default(uuid())
+  run_id     String
+  type       String
+  name       String
+  confidence Float
+
+  @@map("detections")
+}
+
+model RepoInstruction {
+  id          String   @id @default(uuid())
+  project_id  String
+  content     String
+  source_file String
+  category    String
+  title       String
+  created_at  DateTime @default(now())
+
+  @@map("repo_instructions")
+}

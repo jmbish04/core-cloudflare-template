@@ -1,0 +1,4 @@
+# Gemini specific exclusions
+.gemini/
+.geminiignore
+.gemini/tmp/
